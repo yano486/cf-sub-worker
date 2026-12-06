@@ -491,9 +491,9 @@ try {
     const was = input.checked; label.querySelector('span:last-child').click()
     const toggled = input.checked !== was; label.querySelector('span:last-child').click()
     const css = getComputedStyle(box), display = getComputedStyle(label).display
-    const sameSize = css.width === '18px' && css.height === '18px'
+    const sameSize = parseFloat(css.width) >= 32 && parseFloat(css.height) >= 20 && input.getAttribute('role') === 'switch'
     await __close()
-    return { '顶部和底部对齐': Math.abs(a.top - p.top) < 1 && Math.abs(a.bottom - p.bottom) < 1, '端口定宽': Math.abs(p.width - 112) < 1, '点击文字改变真实勾选状态': toggled && input.checked === was, '统一勾选尺寸': sameSize, '标签使用行布局': display === 'flex' }`)
+    return { '顶部和底部对齐': Math.abs(a.top - p.top) < 1 && Math.abs(a.bottom - p.bottom) < 1, '端口定宽': Math.abs(p.width - 112) < 1, '点击文字改变真实勾选状态': toggled && input.checked === was, '开关可辨认且具有switch语义': sameSize, '标签使用行布局': display === 'flex' }`)
   await step('自有节点表单校验', `editOwn(null); await __until(__top); const m = __top(); m.querySelector('#on').value = 'x'; m.querySelector('#os').value = 'a.example'; m.querySelector('#op').value = '99999'
     await __ok(); const e = (m.querySelector('.ferr') || {}).textContent || ''; await __close(); return /1-65535/.test(e)`)
   await step('链式代理编辑弹窗', `editChain('c1'); await __until(__top); const t = __top().textContent; await __close(); return /中转/.test(t) && /落地/.test(t)`)
@@ -623,10 +623,10 @@ try {
     await step(`「${t}」页不横向溢出`, `return document.documentElement.scrollWidth <= innerWidth + 1 || document.documentElement.scrollWidth + ' > ' + innerWidth`)
   }
   await step('弹窗在窄屏是底部抽屉', `editSettings(); await __until(__top); const r = __top().getBoundingClientRect(); await __close(); return Math.abs(r.bottom - innerHeight) < 2`)
-  await step('新建节点窄屏字段堆叠且不溢出', `editOwn(null); await __until(__top); const m = __top(), ct = m.querySelector('.ct')
+  await step('新建节点窄屏地址端口并排且不溢出', `editOwn(null); await __until(__top); const m = __top(), ct = m.querySelector('.ct')
     const a = m.querySelector('#os').getBoundingClientRect(), p = m.querySelector('#op').getBoundingClientRect()
     const overflow = ct.scrollWidth > ct.clientWidth + 1
-    await __close(); return { '地址端口上下排列': p.top >= a.bottom, '左右同宽': Math.abs(a.width - p.width) < 1 && Math.abs(a.left - p.left) < 1, '没有横向滚动': !overflow }`)
+    await __close(); return { '地址端口同行对齐': Math.abs(p.top - a.top) < 1 && p.left >= a.right, '地址优先且端口有足够宽度': a.width > p.width && p.width >= 80, '没有横向滚动': !overflow }`)
 
   sec('暗色')
   await page('node', { dark: true })

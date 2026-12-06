@@ -1806,8 +1806,8 @@ sec('44. 自有节点：表单校验不再清空重填')
   ok(/input\.bad,textarea\.bad\{border-color/.test(ui), '出错字段有视觉标记')
 
   // 逐项校验都带 field，能定位到具体输入框
-  ok(/field:'on'/.test(ui) && /field:'os'/.test(ui) &&
-     /field:'op'/.test(ui) && /field:'ou'/.test(ui), '名称/服务器/端口/密钥都能定位')
+  ok(['on','os','op','ou'].every(id => ui.includes("field:'" + id + "'") ||
+     new RegExp("return formError\\(b, [^\\n]+, '" + id + "'\\)").test(ui)), '名称/服务器/端口/密钥都能定位')
   ok(/pk:'opk'/.test(ui) && /sid:'osid'/.test(ui), 'Reality 服务端校验字段映射到公钥与 ShortId 输入框')
   // 标识改成自动生成后，这几条手填相关的校验连同输入框一起没了
   ok(!/field:'ok'/.test(ui), '不再有标识字段的校验')

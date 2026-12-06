@@ -5039,6 +5039,45 @@ function installOwnListSorting() {
 }
 
 // Installed into the existing page scope; keeping this as JS avoids nested-template escaping bugs.
+function ownTLSFragmentState(n) {
+  const clientOptions = JSON.parse(JSON.stringify(n.clientOptions || {}))
+  if (!['vless','vmess','anytls'].includes(n.type)) return {values:{fragment:false,recordFragment:false,delay:''},original:{},clientOptions}
+  const tls = clientOptions.singbox?.tls || {}, original = {}
+  for (const key of ['fragment','record_fragment','fragment_fallback_delay']) {
+    if (Object.prototype.hasOwnProperty.call(tls, key)) { original[key] = tls[key]; delete tls[key] }
+  }
+  if (clientOptions.singbox?.tls && !Object.keys(tls).length) delete clientOptions.singbox.tls
+  if (clientOptions.singbox && !Object.keys(clientOptions.singbox).length) delete clientOptions.singbox
+  return { values:{fragment:original.fragment === true,recordFragment:original.record_fragment === true,delay:original.fragment_fallback_delay || ''}, original, clientOptions }
+}
+
+function applyOwnTLSFragments(draft, initial, values, changed = false) {
+  const bad = (err, field) => ({err,field})
+  const node = JSON.parse(JSON.stringify(draft)), current = ownTLSFragmentState(node)
+  let tls = initial.original
+  if (changed) {
+    tls = {}
+    if (values.fragment) {
+      tls.fragment = true
+      if (values.delay.trim()) {
+        const delay = values.delay.trim(), match = delay.match(/^(\d+(?:\.\d+)?)(ns|us|ms|s|m|h)$/)
+        const seconds = match ? Number(match[1]) * ({ns:1e-9,us:1e-6,ms:.001,s:1,m:60,h:3600})[match[2]] : NaN
+        if (!Number.isFinite(seconds) || seconds > 86400) return bad('请输入不超过 24 小时的时长，例如 500ms 或 1s', 'ofragmentdelay')
+        tls.fragment_fallback_delay = delay
+      }
+    }
+    if (values.recordFragment) tls.record_fragment = true
+  }
+  for (const [key,value] of Object.entries(current.original)) {
+    if (value !== tls[key]) return bad('客户端 JSON 中的 TLS 分片与表单不一致，请统一后再保存', 'oclientoptions')
+  }
+  const options = current.clientOptions
+  if (Object.keys(tls).length) options.singbox = {...options.singbox,tls:{...options.singbox?.tls,...tls}}
+  if (Object.keys(options).length) node.clientOptions = options
+  else delete node.clientOptions
+  return {node}
+}
+
 function installOwnEditor() {
   const types = [{ v: 'vless', label: 'VLESS' }, { v: 'hysteria2', label: 'Hysteria2' }, { v: 'ss', label: 'Shadowsocks' }, { v: 'vmess', label: 'VMess' }, { v: 'anytls', label: 'AnyTLS' }, { v: 'tuic', label: 'TUIC v5' }]
   const networks = [{ v: 'tcp', label: 'TCP / RAW' }, {v:'ws',label:'WebSocket + TLS（可套 CDN）'}, { v: 'httpupgrade', label: 'HTTPUpgrade' }, { v: 'grpc', label: 'gRPC' }, { v: 'h2', label: 'HTTP/2' }, { v: 'http', label: 'TCP + HTTP 伪装' }, { v: 'xhttp', label: 'XHTTP' }]
@@ -5046,7 +5085,7 @@ function installOwnEditor() {
   const alpnPreset = values => alpnOptions.some(o => o.v !== 'custom' && o.v === values.join(',')) ? values.join(',') : 'custom'
   const headerNames = ['Host','User-Agent','Origin','Referer','Authorization','Cookie','Accept','Accept-Language','Cache-Control']
   const headerOptions = [...headerNames.map(v => ({v,label:v})), {v:'custom',label:'自定义名称'}]
-  const defaults = type => ({ name: '', type, s: '', p: 443, u: '', sni: '', security: type === 'ss' ? 'none' : type === 'vless' ? 'reality' : 'tls', net: 'tcp', packetEncoding: type === 'vless' ? 'xudp' : '', flow: type === 'vless' ? 'xtls-rprx-vision' : '', cipher: type === 'ss' ? 'aes-128-gcm' : 'auto', fp: 'chrome', alpn: type === 'tuic' ? ['h3'] : [], insecure: false, udp: true, path: '/', host: '', pk: '', sid: '', plugin: '', pluginOpts: {}, obfs: '', opwd: '', ports: '' })
+  const defaults = type => ({ name: '', type, s: '', p: 443, u: '', sni: '', security: type === 'ss' ? 'none' : 'tls', net: 'tcp', packetEncoding: type === 'vless' ? 'xudp' : '', flow: '', cipher: type === 'ss' ? 'aes-128-gcm' : 'auto', fp: 'chrome', alpn: type === 'tuic' ? ['h3'] : [], insecure: false, udp: true, path: '/', host: '', pk: '', sid: '', plugin: '', pluginOpts: {}, obfs: '', opwd: '', ports: '' })
   window.editOwn = async (key) => {
     const isNew = key === null, ow = (OWN && OWN.own) || {}
     const original = isNew ? defaults('vless') : JSON.parse(JSON.stringify(ow[key]))
@@ -5055,35 +5094,47 @@ function installOwnEditor() {
     if (n.type === 'vless' && original.packetEncoding === undefined) n.packetEncoding = 'xudp'
     if (original.security === undefined && !isNew) {
       n.security = n.type === 'vless' ? (n.net === 'ws' ? 'tls' : 'reality') : ['vmess','ss'].includes(n.type) ? 'none' : 'tls'
+      if (n.type === 'vless' && original.flow === undefined) n.flow = 'xtls-rprx-vision'
       if (original.insecure === undefined) n.insecure = n.type === 'hysteria2'
       if (original.fp === undefined && n.type !== 'vless') n.fp = 'none'
       if (n.type === 'vless' && n.net === 'ws' && n.earlyData === undefined) n.earlyData = 2048
     }
     const input = (id, label, value = '', extra = '') => `<div class="fg"><label class="lb" for="${id}">${label}</label><input id="${id}" class="mono" value="${esc(String(value ?? ''))}" autocomplete="off" spellcheck="false" ${extra}></div>`
     const select = (id, label, options, value) => `<div class="fg"><label class="lb">${label}</label>${selectHTML(id, options, value)}</div>`
-    const toggle = (id, label, checked) => `<label class="own-check"><input id="${id}" type="checkbox" ${checked ? 'checked' : ''}><span class="own-check-box" aria-hidden="true"></span><span>${label}</span></label>`
+    const toggle = (id, label, checked, hint = '') => `<label class="own-check own-switch"><input id="${id}" type="checkbox" role="switch" ${checked ? 'checked' : ''}><span class="own-check-box" aria-hidden="true"></span><span class="own-switch-copy"><span>${label}</span>${hint ? `<small>${hint}</small>` : ''}</span></label>`
+    const required = '<span class="own-required" aria-hidden="true">*</span>'
     const numeric = 'type="number" min="0" step="1"'
     const html = `
-      ${isNew ? `<div class="fg"><label class="lb" for="oimp">从分享链接导入<span class="opt">可选</span></label><div class="row"><input id="oimp" class="mono" placeholder="vless://、hy2://、ss://、vmess://、anytls://、tuic://" autocomplete="off"><button type="button" class="g" id="oimpb">解析填充</button></div></div><hr class="fsep">` : ''}
-      ${input('on', '节点名称', n.name, 'maxlength="32"')}
+      <div class="own-basic">
       ${select('ot', '协议', types, n.type)}
-      <div class="own-fields own-address">${input('os', '服务器地址（支持 IPv6）', n.s)}${input('op', '端口', n.p, 'type="number" min="1" max="65535" step="1"')}</div>
-      ${input('ou', 'UUID / 认证密码', n.u)}
+      <div class="hint own-protocol-hint" id="ownprotocolhint"></div>
+      ${input('on', '节点名称 ' + required, n.name, 'maxlength="32" required aria-required="true" placeholder="例如：香港节点"')}
+      <div class="own-fields own-address">${input('os', '服务器地址 ' + required, n.s, 'required aria-required="true" placeholder="example.com / IPv6"')}${input('op', '端口 ' + required, n.p, 'type="number" min="1" max="65535" step="1" inputmode="numeric" required aria-required="true"')}</div>
+      ${input('ou', 'UUID / 认证密码 ' + required, n.u, 'required aria-required="true"')}
       <div id="ftuicpassword">${input('otuicpassword', 'TUIC v5 密码（与 UUID 分开，可为空）', n.password)}</div>
+      <div class="own-fields own-core-options">
+      <div id="fvencryption">${input('oencryption', 'VLESS Encryption', n.encryption || 'none', 'placeholder="none"')}</div>
       <div id="fcipher">${select('ocipher', '加密方式', [{v:'auto',label:'auto'},{v:'none',label:'none'},{v:'zero',label:'zero'}, ...['aes-128-gcm','aes-192-gcm','aes-256-gcm','chacha20-poly1305','chacha20-ietf-poly1305','xchacha20-ietf-poly1305','2022-blake3-aes-128-gcm','2022-blake3-aes-256-gcm','2022-blake3-chacha20-poly1305','aes-128-ctr','aes-192-ctr','aes-256-ctr','aes-128-cfb','aes-192-cfb','aes-256-cfb','aes-128-ccm','aes-192-ccm','aes-256-ccm','aes-128-gcm-siv','aes-256-gcm-siv','chacha20-ietf','chacha20','xchacha20','chacha8-ietf-poly1305','xchacha8-ietf-poly1305','lea-128-gcm','lea-192-gcm','lea-256-gcm','rabbit128-poly1305','aegis-128l','aegis-256','aez-384','deoxys-ii-256-128','rc4-md5'].map(v => ({v,label:v}))], n.cipher)}</div>
-      <div id="fsecurity">${select('osecurity', '连接安全', [{v:'reality',label:'Reality'},{v:'tls',label:'TLS'},{v:'none',label:'不加密（仅可信内网 / VLESS Encryption）'}], n.security)}</div>
-      <div id="ftls">${input('osni', 'SNI / TLS 服务器名称', n.sni)}</div>
-      <div id="ftransport">${select('onet', '传输方式', networks, n.net)}
-        <div id="fr"><div class="own-fields">${input('opk', 'Reality 公钥', n.pk)}${input('osid', 'ShortId', n.sid)}</div>${select('orealitypq', 'Reality 密钥交换能力（Mihomo）', [{v:'',label:'保持客户端默认'},{v:'1',label:'允许指纹提供 X25519MLKEM768'},{v:'0',label:'移除 X25519MLKEM768（兼容旧服务端）'}], n.realityPQ === undefined ? '' : n.realityPQ ? '1' : '0')}<div class="hint">这是 Mihomo 的指纹能力开关，不是强制启用后量子。Xray 等内核通常自行协商；分享保留公钥、ShortId、SNI 和指纹，请核对客户端内核版本。</div></div>
+      <div id="ftransport">${select('onet', '传输方式', networks, n.net)}</div>
+      <div id="fsecurity">${select('osecurity', 'TLS', [{v:'tls',label:'TLS'},{v:'reality',label:'Reality'},{v:'none',label:'无 TLS（仅可信网络 / VLESS Encryption）'}], n.security)}</div>
+      <div id="fvless">${select('oflow', 'Flow 流控', [{v:'',label:'不启用 Flow'},{v:'xtls-rprx-vision',label:'xtls-rprx-vision'},{v:'xtls-rprx-vision-udp443',label:'xtls-rprx-vision-udp443'}], n.flow || '')}</div>
+      </div>
+      <div id="fr" class="own-section"><h4>Reality</h4><div class="own-fields">${input('opk', 'Reality 公钥 ' + required, n.pk)}${input('osid', 'ShortId', n.sid)}</div>${select('orealitypq', 'Reality 密钥交换能力（Mihomo）', [{v:'',label:'保持客户端默认'},{v:'1',label:'允许指纹提供 X25519MLKEM768'},{v:'0',label:'移除 X25519MLKEM768（兼容旧服务端）'}], n.realityPQ === undefined ? '' : n.realityPQ ? '1' : '0')}<div class="hint">按服务端填写公钥和 ShortId；密钥交换能力仅影响 Mihomo，不等同于强制启用后量子。</div></div>
+      <div id="ftls">${input('osni', 'SNI / TLS 服务器名称', n.sni, 'placeholder="example.com（可留空）"')}</div>
+      <div class="own-section" id="owntransportfields"><h4>传输参数</h4>
         <div id="fw"><div class="own-fields" id="ownpathfields">${input('opath', '传输路径', n.path || '/')}<div id="fhost">${input('ohost', 'Host（留空使用 SNI）', n.host)}</div></div></div>
         <div id="fgrpc">${input('ogrpc', 'gRPC ServiceName', n.serviceName)}</div>
         <div id="fxmode">${select('omode', 'XHTTP 模式', ['auto','packet-up','stream-up','stream-one'].map(v => ({v,label:v})), n.mode || 'auto')}</div>
       </div>
-      <details class="fg" id="ownadvanced" ${!isNew ? 'open' : ''}><summary class="lb" style="cursor:pointer;padding:8px 0">高级配置</summary>
+      </div>
+      <details class="fg own-advanced" id="ownadvanced"><summary><span>高级配置</span><span class="own-advanced-summary" id="ownadvancedsummary">TLS、协议与客户端参数</span></summary><div class="own-advanced-body">
         <div class="hint" id="ohelp">兼容提示：不支持的字段会保留在本站，并在订阅预览标明；不会伪装成其他协议。</div>
-        <div id="fvtls"><div id="ffp">${select('ofp', '客户端指纹', ['chrome','chrome_psk','chrome_psk_shuffle','chrome_padding_psk_shuffle','chrome_pq','chrome_pq_psk','firefox','edge','safari','360','qq','ios','android','random','randomized','none'].map(v => ({v,label:v})), n.fp || 'none')}</div>${select('oalpnpreset', 'ALPN', alpnOptions, alpnPreset(n.alpn || []))}<div id="falpncustom" ${alpnPreset(n.alpn || []) === 'custom' ? '' : 'hidden'}>${input('oalpn', '自定义 ALPN（逗号分隔，顺序保留）', (n.alpn || []).join(','))}</div><div class="hint" id="oalpnhint"></div><div id="fech">${input('oech', 'ECH 配置（可选，直接填写内容）')}<div class="hint" id="oechhint">原样保留完整 ECH 内容。分享和内核支持情况仍以兼容提示为准；填写此项不代表所有客户端都能启用 ECH。</div><div class="hint" id="oechconflict" hidden>已有多个不同的 ECH 配置，请修改或清空此框，明确选择采用的值后再保存。</div></div>${toggle('oinsecure', '跳过证书校验（不推荐）', n.insecure)}${input('overifyname', '证书校验域名（vcn，可选）', n.verifyName)}${input('ocertsha256', '证书 SHA256 指纹（pcs / pinSHA256，可选）', n.certSha256)}<div class="hint">这是完整证书的 SHA256，不是公钥指纹。Clash 支持；旧版 sing-box 无法表示时不会弱化校验强行下发。</div></div>
-        ${toggle('oudp', '启用 UDP', n.udp !== false)}
-        <div id="fvless">${input('oencryption', 'VLESS Encryption（禁用填 none）', n.encryption || 'none')}${select('oflow', 'Flow 流控', [{v:'',label:'不启用 Flow'},{v:'xtls-rprx-vision',label:'xtls-rprx-vision'},{v:'xtls-rprx-vision-udp443',label:'xtls-rprx-vision-udp443'}], n.flow || '')}</div>
+        <div id="fvtls" class="own-section"><h4>TLS 设置</h4><div class="own-fields"><div id="ffp">${select('ofp', 'TLS 指纹', ['chrome','chrome_psk','chrome_psk_shuffle','chrome_padding_psk_shuffle','chrome_pq','chrome_pq_psk','firefox','edge','safari','360','qq','ios','android','random','randomized','none'].map(v => ({v,label:v})), n.fp || 'none')}</div>${select('oalpnpreset', 'ALPN', alpnOptions, alpnPreset(n.alpn || []))}</div><div id="falpncustom" ${alpnPreset(n.alpn || []) === 'custom' ? '' : 'hidden'}>${input('oalpn', '自定义 ALPN（逗号分隔，顺序保留）', (n.alpn || []).join(','))}</div><div class="hint" id="oalpnhint"></div>
+        ${toggle('oinsecure', '跳过证书校验', n.insecure, '不推荐；开启时会提示连接风险')}
+        <div id="fech">${toggle('oechenabled', 'ECH', false, '加密 ClientHello；需要服务端与客户端支持')}<div id="oechfields" hidden>${input('oech', 'ECH 配置', '', 'placeholder="填写完整 ECH 配置或查询字符串"')}<div class="hint" id="oechhint">保留完整内容，实际导出能力请核对订阅兼容提示。</div><div class="hint" id="oechconflict" hidden>已有多个不同的 ECH 配置，请修改或清空此框，明确选择采用的值后再保存。</div></div></div>
+        <div id="ffragments">${toggle('ofragment', 'TLS 握手分片', false, 'sing-box 专用；其他格式按兼容设置处理')}<div id="ofragmentfields" hidden>${input('ofragmentdelay', '分片回退延迟（可选）', '', 'placeholder="例如：500ms"')}</div>${toggle('orecordfragment', 'TLS 记录分片', false, '使用 sing-box 的 record_fragment 参数')}</div>
+        <details class="own-cert"><summary>证书校验参数<span class="opt">可选</span></summary>${input('overifyname', '证书校验域名（vcn）', n.verifyName)}${input('ocertsha256', '证书 SHA256 指纹（pcs / pinSHA256）', n.certSha256)}<div class="hint">填写完整证书 SHA256；无法表达校验要求的格式不会弱化校验下发。</div></details></div>
+        <div class="own-section"><h4>协议参数</h4>${toggle('oudp', '启用 UDP', n.udp !== false)}
         <div id="fpacket">${select('opacket', 'UDP 包编码', [{v:'',label:'默认 / 原始'},{v:'xudp',label:'xudp'},{v:'packetaddr',label:'packetaddr'}], n.packetEncoding || '')}</div>
         <div id="fvmess">${input('oalter', 'AlterID（推荐 0 / AEAD）', n.alterId ?? 0, numeric)}</div>
         <div id="fwsadvanced">${input('oearly', 'WebSocket Early Data（字节，可留空）', n.earlyData, numeric)}${input('oearlyheader', 'Early Data 请求头', n.earlyDataHeader || 'Sec-WebSocket-Protocol')}<div class="fg" id="oheaders"><label class="lb">WS / HTTPUpgrade 请求头</label><div id="ownheaderrows"></div><button type="button" class="g sm" id="ownheaderadd">添加请求头</button><div class="hint">支持同时设置 Host、User-Agent 等请求头，也可自定义名称。Host 留空使用默认值；任意请求头请使用支持的完整订阅格式，不是所有分享链接都能携带。</div></div></div>
@@ -5091,18 +5142,31 @@ function installOwnEditor() {
         <div id="fss">${toggle('ouot', '启用 UDP-over-TCP', n.uot)}${select('ouotversion', 'UDP-over-TCP 版本', [{v:'2',label:'2'},{v:'1',label:'1'}], String(n.uotVersion || 2))}${select('oplugin', 'SS 插件', [{v:'',label:'不使用插件'},{v:'obfs',label:'simple-obfs'},{v:'v2ray-plugin',label:'v2ray-plugin'}], n.plugin || '')}<div id="fplugin">${select('opluginmode', '插件模式', [{v:'websocket',label:'WebSocket（v2ray-plugin）'},{v:'http',label:'HTTP（obfs）'},{v:'tls',label:'TLS（obfs）'}], n.pluginOpts?.mode || (n.plugin === 'obfs' ? 'http' : 'websocket'))}${input('opluginhost', '插件 Host', n.pluginOpts?.host)}${input('opluginpath', '插件路径', n.pluginOpts?.path || '/')}${toggle('oplugintls', '插件 TLS', String(n.pluginOpts?.tls) === 'true')}${toggle('opluginmux', '插件 Mux', String(n.pluginOpts?.mux) === 'true')}</div></div>
         <div id="fanytls"><div class="own-fields">${input('oidlecheck', '空闲会话检查间隔（秒）', n.idleCheck, numeric)}${input('oidletimeout', '空闲会话超时（秒）', n.idleTimeout, numeric)}</div>${input('ominidle', '最少保留的空闲会话数量', n.minIdle, numeric)}</div>
         <div id="ftuic"><div class="own-fields">${select('otuiccongestion', '拥塞控制', [{v:'',label:'客户端默认'}, ...['cubic','new_reno','bbr'].map(v => ({v,label:v}))], n.congestionControl || '')}${select('otuicrelay', 'UDP 中继模式', [{v:'',label:'客户端默认'}, {v:'native',label:'native（原生 UDP）'}, {v:'quic',label:'quic（QUIC 流）'}], n.udpRelayMode || '')}</div>${input('otuicheartbeat', '心跳间隔（毫秒，可留空）', n.heartbeatInterval, 'type="number" min="1" max="86400000" step="1"')}<div class="own-fields">${select('otuicrtt', '0-RTT 握手', [{v:'',label:'客户端默认'}, {v:'0',label:'关闭'}, {v:'1',label:'开启（有重放风险）'}], n.zeroRtt === undefined ? '' : n.zeroRtt ? '1' : '0')}${select('otuicsni', '发送 SNI', [{v:'',label:'客户端默认'}, {v:'0',label:'正常发送'}, {v:'1',label:'禁用 SNI'}], n.disableSni === undefined ? '' : n.disableSni ? '1' : '0')}</div><div class="hint">TUIC v5 使用 UUID + 密码，不支持 v4 token。0-RTT 可能增加重放风险，默认不主动开启。Mihomo 禁用 SNI 时会同时跳过证书校验：若当前仍要求校验证书，Clash 格式不会下发该节点，不能自动降低安全要求。通用链接未必能携带这些高级参数。</div></div>
-        <div class="fg" id="fimportextras" ${n.importExtras ? '' : 'hidden'}><label class="lb" for="oimportextras">导入扩展字段（JSON，原样保留）</label><textarea id="oimportextras" spellcheck="false">${esc(JSON.stringify(n.importExtras || {}))}</textarea><div class="hint">这些字段不会导致整条链接被拒绝。当前完整配置未必支持，请核对兼容提示；分享链接会尽量原样保留。字段可能包含敏感信息，请勿截图外发。</div></div>
+        </div>
+        <div class="fg own-section" id="fimportextras" ${n.importExtras ? '' : 'hidden'}><label class="lb" for="oimportextras">导入扩展字段（JSON，原样保留）</label><textarea id="oimportextras" spellcheck="false">${esc(JSON.stringify(n.importExtras || {}))}</textarea><div class="hint">这些字段不会导致整条链接被拒绝。当前完整配置未必支持，请核对兼容提示；分享链接会尽量原样保留。字段可能包含敏感信息，请勿截图外发。</div></div>
         <div class="fg" id="fclientoptions" ${n.clientOptions ? '' : 'hidden'}><label class="lb" for="oclientoptions">客户端专用参数（JSON，原样保留）</label><textarea id="oclientoptions" spellcheck="false">${esc(JSON.stringify(n.clientOptions || {}))}</textarea><div class="hint">保留 ECH 查询策略、分片等原参数；ECH 内容在独立输入框编辑。无法等效转换的格式默认不下发；可在下方明确确认基础兼容输出，下发可表达的基础配置。</div></div>
         <div class="fg" id="fcompatmode" ${n.clientOptions || n.type === 'tuic' ? '' : 'hidden'}>${toggle('obasic', '基础兼容输出（需确认）', n.compatibilityMode === 'basic')}<div class="hint">仅在无法完整转换的格式中省略专用参数，下发基础节点；原参数保留。默认关闭，可随时恢复。此选择影响包含该节点的所有订阅。</div></div>
-      </details>
+      </div></details>
+      ${isNew ? `<details class="own-import" id="ownimport"><summary>从分享链接导入<span class="opt">可选</span></summary><div class="fg"><label class="lb" for="oimp">分享链接</label><div class="row"><input id="oimp" class="mono" placeholder="vless://、hy2://、ss://、vmess://、anytls://、tuic://" autocomplete="off"><button type="button" class="g" id="oimpb">解析填充</button></div></div></details>` : ''}
       ${isNew ? '' : `<div class="fg"><label class="lb">节点标识（自动生成，不可改）</label><input class="mono" value="${esc(key)}" disabled></div>`}`
+    const formError = (b, msg, field) => {
+      const target = b.querySelector('#' + field)
+      if (target) {
+        target.setAttribute('aria-invalid', 'true')
+        if (field === 'oclientoptions') b.querySelector('#fclientoptions').hidden = false
+        for (let el = target.parentElement; el && el !== b; el = el.parentElement) if (el.tagName === 'DETAILS') el.open = true
+      }
+      return {msg,field}
+    }
     let readForm
     const box = await modal({ title: isNew ? '添加自有节点' : '编辑自有节点', html, ok: '保存', wide: true,
-      foot: '<button type="button" class="g sm" id="ownjson">编辑 JSON</button>', onMount: b => {
+      foot: '<button type="button" class="g sm" id="ownjson">编辑 JSON</button><button type="button" class="g sm" id="ownreset">重置</button>', onMount: b => {
+      b.classList.add('own-editor')
       bindSelect(b)
       b.querySelectorAll('.sel').forEach(s => s.querySelector('.selb').setAttribute('aria-label', s.closest('.fg').querySelector('label')?.textContent || s.id))
       const get = id => b.querySelector('#' + id)
       const val = id => get(id).value.trim(), pick = id => selValue(get(id))
+      b.addEventListener('input', event => event.target.removeAttribute('aria-invalid'))
       b.__insecureAcknowledged = !isNew && n.insecure === true
       const warnInsecure = async () => {
         b.__insecureAcknowledged = false
@@ -5124,17 +5188,38 @@ function installOwnEditor() {
         if (opt && pick(id) !== String(value)) opt.click()
       }
       let active = n.type, filling = false, compatibilityExplicit = n.compatibilityMode !== undefined
-      let echState, echChanged = false, headerIndex = 0
+      let echState, fragmentState, echChanged = false, fragmentChanged = false, headerIndex = 0
+      const syncEnhancements = () => {
+        get('oechfields').hidden = !get('oechenabled').checked
+        get('ofragmentfields').hidden = !get('ofragment').checked
+        const labels = []
+        if (get('oechenabled').checked) labels.push('ECH')
+        if (get('ofragment').checked || get('orecordfragment').checked) labels.push('TLS 分片')
+        if (get('oinsecure').checked) labels.push('跳过证书校验')
+        if (get('overifyname').value || get('ocertsha256').value) labels.push('证书校验参数')
+        get('ownadvancedsummary').textContent = labels.length ? labels.join(' · ') : 'TLS、协议与客户端参数'
+        if (fragmentState) get('fcompatmode').hidden = pick('ot') !== 'tuic' && !Object.keys(fragmentState.original).length && !Object.keys(fragmentState.clientOptions).length && !get('oechenabled').checked && !get('ofragment').checked && !get('orecordfragment').checked
+      }
       const loadECH = data => {
         echState = ownECHState(data); echChanged = false
         get('oech').value = echState.value || ''
+        get('oechenabled').checked = !!echState.value || !!echState.conflict
         get('oechconflict').hidden = !echState.conflict
         get('oimportextras').value = JSON.stringify((echState.err ? data.importExtras : echState.extras) || {})
         get('fimportextras').hidden = !(echState.err ? data.importExtras : echState.extras)
-        get('oclientoptions').value = JSON.stringify((echState.err ? data.clientOptions : echState.clientOptions) || {})
-        get('fclientoptions').hidden = !(echState.err ? data.clientOptions : echState.clientOptions)
+        fragmentState = ownTLSFragmentState({type:data.type,clientOptions:(echState.err ? data.clientOptions : echState.clientOptions)})
+        fragmentChanged = false
+        get('ofragment').checked = fragmentState.values.fragment
+        get('orecordfragment').checked = fragmentState.values.recordFragment
+        get('ofragmentdelay').value = fragmentState.values.delay
+        get('oclientoptions').value = JSON.stringify(fragmentState.clientOptions)
+        get('fclientoptions').hidden = !Object.keys(fragmentState.clientOptions).length
+        syncEnhancements()
       }
-      get('oech').addEventListener('input', () => { echChanged = true; get('oechconflict').hidden = true })
+      get('oech').addEventListener('input', () => { echChanged = true; get('oechconflict').hidden = true; get('oechenabled').checked = !!get('oech').value; syncEnhancements() })
+      get('oechenabled').addEventListener('change', () => { echChanged = true; get('oechconflict').hidden = true; syncEnhancements(); if (get('oechenabled').checked) get('oech').focus({preventScroll:true}) })
+      for (const id of ['ofragment','orecordfragment','ofragmentdelay']) get(id).addEventListener(id === 'ofragmentdelay' ? 'input' : 'change', () => { fragmentChanged = true; syncEnhancements() })
+      for (const id of ['oinsecure','overifyname','ocertsha256']) get(id).addEventListener(id === 'oinsecure' ? 'change' : 'input', syncEnhancements)
       const headerRows = () => [...get('ownheaderrows').querySelectorAll('.own-header-row')]
       const headerName = row => row.querySelector('.sel').dataset.v === 'custom' ? row.querySelector('.own-header-custom').value : row.querySelector('.sel').dataset.v
       const syncHost = () => {
@@ -5178,7 +5263,16 @@ function installOwnEditor() {
         if (pick('oalpnpreset') !== 'custom') get('oalpn').value = pick('oalpnpreset')
         get('falpncustom').hidden = pick('oalpnpreset') !== 'custom'
       }))
-      const drafts = { [active]: n }
+      const drafts = { [active]: n }, controlDrafts = {}
+      const captureControls = () => ({echState,echChanged,fragmentState,fragmentChanged,ech:get('oech').value,echEnabled:get('oechenabled').checked,fragment:get('ofragment').checked,recordFragment:get('orecordfragment').checked,delay:get('ofragmentdelay').value})
+      const restoreControls = state => {
+        if (!state) return
+        ;({echState,echChanged,fragmentState,fragmentChanged} = state)
+        get('oech').value = state.ech; get('oechenabled').checked = state.echEnabled
+        get('oechconflict').hidden = !echState.conflict || echChanged
+        get('ofragment').checked = state.fragment; get('orecordfragment').checked = state.recordFragment; get('ofragmentdelay').value = state.delay
+        syncEnhancements()
+      }
       readForm = (type = pick('ot')) => {
         const d = { name: val('on'), type, s: val('os'), p: val('op'), u: get('ou').value, sni: type === 'ss' ? '' : val('osni'), security: type === 'ss' ? 'none' : ['anytls','hysteria2','tuic'].includes(type) ? 'tls' : pick('osecurity'), udp: get('oudp').checked }
         if (compatibilityExplicit || get('obasic').checked) d.compatibilityMode = get('obasic').checked ? 'basic' : 'strict'
@@ -5231,7 +5325,10 @@ function installOwnEditor() {
           if (pick('otuicsni') !== '') d.disableSni = pick('otuicsni') === '1'
         }
         if (echState.err) fieldError(echState.err, echState.field)
-        const ech = applyOwnECH(d, echState, get('oech').value, echChanged)
+        if (get('oechenabled').checked && !get('oech').value.trim()) fieldError('请填写 ECH 配置，或关闭 ECH', 'oech')
+        const fragments = applyOwnTLSFragments(d, fragmentState, {fragment:get('ofragment').checked,recordFragment:get('orecordfragment').checked,delay:get('ofragmentdelay').value}, fragmentChanged)
+        if (fragments.err) fieldError(fragments.err, fragments.field)
+        const ech = applyOwnECH(fragments.node, echState, get('oechenabled').checked ? get('oech').value : '', echChanged)
         if (ech.err) fieldError(ech.err, ech.field)
         return ech.node
       }
@@ -5259,6 +5356,8 @@ function installOwnEditor() {
         for (const [id, k] of [['opluginhost','host'],['opluginpath','path']]) get(id).value = po[k] || (k === 'path' ? '/' : '')
         get('oplugintls').checked = String(po.tls) === 'true'; get('opluginmux').checked = String(po.mux) === 'true'
         for (const [id, k] of [['oinsecure','insecure'],['oudp','udp'],['ouot','uot']]) get(id).checked = k === 'udp' ? data[k] !== false : !!data[k]
+        get('overifyname').closest('details').open = !!data.verifyName || !!data.certSha256
+        syncEnhancements()
         filling = false
       }
       const sync = () => {
@@ -5276,19 +5375,21 @@ function installOwnEditor() {
             get('ownadvanced').open = true
             return
           }
-          drafts[active] = previous
+        drafts[active] = previous; controlDrafts[active] = captureControls()
           const next = drafts[t] || { ...defaults(t), name: val('on'), s: val('os'), p: val('op'), sni: val('osni') }
-          active = t; fill(next)
+          active = t; fill(next); restoreControls(controlDrafts[t])
         }
         const transport = ['vless','vmess'].includes(t), sec = ['anytls','hysteria2','tuic'].includes(t) ? 'tls' : pick('osecurity'), net = pick('onet')
         const hide = (id, value) => { get(id).hidden = value }
-        hide('fcipher', !['ss','vmess'].includes(t)); hide('fsecurity', !transport)
+        hide('fcipher', !['ss','vmess'].includes(t)); hide('fsecurity', !transport); hide('fvencryption', t !== 'vless')
         hide('ftls', t === 'ss' || sec === 'none'); hide('fvtls', t === 'ss' || sec === 'none')
         hide('ffp', ['hysteria2','tuic'].includes(t))
+        hide('ffragments', !['vless','vmess','anytls'].includes(t) || sec === 'none')
         hide('ftuic', t !== 'tuic'); hide('ftuicpassword', t !== 'tuic')
         get('oalpn').placeholder = t === 'tuic' ? '留空使用 h3' : ''
         get('oalpnhint').textContent = t === 'tuic' ? '默认或自定义留空时使用 h3；如服务端使用其他 ALPN，请选择实际值。' : '默认沿用客户端行为；自定义可填写其他 ALPN，按输入顺序保存。'
         hide('ftransport', !transport); hide('fr', t !== 'vless' || sec !== 'reality')
+        hide('owntransportfields', !transport || net === 'tcp')
         hide('fw', !transport || !['ws','httpupgrade','h2','http','xhttp'].includes(net)); hide('fgrpc', !transport || net !== 'grpc'); hide('fxmode', !transport || net !== 'xhttp')
         hide('fhost', ['ws','httpupgrade'].includes(net)); get('ownpathfields').classList.toggle('own-single', ['ws','httpupgrade'].includes(net))
         hide('fvless', t !== 'vless'); hide('fvmess', t !== 'vmess'); hide('fpacket', !transport)
@@ -5296,14 +5397,32 @@ function installOwnEditor() {
         const cipherOptions = get('ocipher')._pop.querySelectorAll('.selo')
         cipherOptions.forEach(opt => { opt.hidden = t === 'vmess' ? !['auto','none','zero','aes-128-gcm','chacha20-poly1305','aes-128-ctr','aes-128-cfb'].includes(opt.dataset.v) : ['auto','zero','chacha20-poly1305'].includes(opt.dataset.v) })
         get('osecurity')._pop.querySelectorAll('.selo').forEach(opt => { opt.hidden = t === 'vmess' && opt.dataset.v === 'reality' })
-        get('ou').previousElementSibling.textContent = transport || t === 'tuic' ? 'UUID' : t === 'hysteria2' ? '认证密码（支持 username:password）' : '密码 / 密钥'
+        get('ou').previousElementSibling.innerHTML = (transport || t === 'tuic' ? 'UUID' : t === 'hysteria2' ? '认证密码（支持 username:password）' : '密码 / 密钥') + ' ' + required
+        get('ou').placeholder = transport || t === 'tuic' ? 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx' : t === 'ss' ? '填写密码或 Base64 密钥' : '填写服务端认证密码'
+        get('ownprotocolhint').textContent = t === 'ss' ? '使用与服务端一致的加密方式和密钥。' : t === 'tuic' ? 'TUIC v5 使用 UUID + 密码，通过 QUIC 连接。' : t === 'hysteria2' ? '通过 QUIC 连接，TLS 始终开启。' : t === 'anytls' ? '使用密码认证，TLS 始终开启。' : '填写基础连接信息，更多 TLS 和协议设置在高级配置中。'
+        get('opk').required = t === 'vless' && sec === 'reality'
+        get('opk').setAttribute('aria-required', String(get('opk').required))
+        get('fcompatmode').hidden = t !== 'tuic' && !Object.keys(fragmentState.original).length && !Object.keys(fragmentState.clientOptions).length && !get('oechenabled').checked && !get('ofragment').checked && !get('orecordfragment').checked
         if (t === 'vmess' && !['auto','none','zero','aes-128-gcm','chacha20-poly1305','aes-128-ctr','aes-128-cfb'].includes(pick('ocipher'))) choose('ocipher','auto')
         if (t === 'ss' && ['auto','zero','chacha20-poly1305'].includes(pick('ocipher'))) choose('ocipher','aes-128-gcm')
         if (t === 'ss' && pick('oplugin') === 'obfs' && pick('opluginmode') === 'websocket') choose('opluginmode','http')
         if (t === 'ss' && pick('oplugin') === 'v2ray-plugin' && pick('opluginmode') !== 'websocket') choose('opluginmode','websocket')
         if (t === 'vmess' && sec === 'reality') choose('osecurity','tls')
         get('ohelp').textContent = '兼容提示：' + (net === 'xhttp' && transport ? 'XHTTP 不支持 sing-box / Shadowrocket 原生 conf；该节点在这些格式中会被剔除。' : '高级参数按客户端能力导出，通用分享链接未必能携带全部参数，请查看订阅预览的提示。')
+        syncEnhancements()
       }
+      const initialDraft = JSON.parse(JSON.stringify(n))
+      get('ownreset').onclick = () => {
+        const type = pick('ot'), data = type === initialDraft.type ? JSON.parse(JSON.stringify(initialDraft)) : defaults(type)
+        drafts[type] = data; delete controlDrafts[type]; active = type; fill(data); sync()
+        b.__insecureAcknowledged = !isNew && data.insecure === true
+        b.__basicAcknowledged = data.compatibilityMode === 'basic'
+        b.querySelectorAll('.ferr').forEach(e => e.remove())
+        b.querySelectorAll('[aria-invalid]').forEach(e => {e.removeAttribute('aria-invalid');e.classList.remove('bad')})
+        if (get('oimp')) get('oimp').value = ''
+        get('ot').querySelector('.selb').focus({preventScroll:true})
+      }
+      for (const id of ['oechenabled','ofragment','orecordfragment']) get(id).addEventListener('change', sync)
       get('ownjson').onclick = async () => {
         let draft
         try { draft = readForm() } catch (e) { return toast(e.message + '，请修正后再打开节点 JSON 编辑。', true) }
@@ -5324,6 +5443,9 @@ function installOwnEditor() {
       b.querySelectorAll('.selo').forEach(opt => opt.addEventListener('click', () => setTimeout(sync, 0)))
       loadHeaders(n); loadECH(n)
       sync()
+      get('overifyname').closest('details').open = !!n.verifyName || !!n.certSha256
+      if (n.clientOptions || n.importExtras || n.verifyName || n.certSha256 || echState.conflict) get('ownadvanced').open = true
+      get('ot').querySelector('.selb').focus({preventScroll:true})
       const impb = get('oimpb')
       if (impb) impb.addEventListener('click', async () => {
         b.querySelectorAll('.ferr').forEach(e => e.remove())
@@ -5342,11 +5464,13 @@ function installOwnEditor() {
       })
     }, onSubmit: async b => {
       let np
-      try { np = readForm() } catch (e) { b.querySelector('#ownadvanced').open = true; return { msg: e.message, field: e.field || 'oheaders' } }
-      if (!np.name) return { msg: '请填写节点名称', field:'on' }
-      if (!np.s) return { msg: '请填写服务器地址', field:'os' }
-      if (!/^\d+$/.test(np.p) || +np.p < 1 || +np.p > 65535) return { msg: '端口要是 1-65535 的数字', field:'op' }
-      if (!np.u) return { msg: '请填写 UUID / 认证密码', field:'ou' }
+      b.querySelectorAll('[aria-invalid]').forEach(e => e.removeAttribute('aria-invalid'))
+      try { np = readForm() } catch (e) { return formError(b, e.message, e.field || 'oheaders') }
+      if (!np.name) return formError(b, '请填写节点名称', 'on')
+      if (!np.s) return formError(b, '请填写服务器地址', 'os')
+      if (!/^\d+$/.test(np.p) || +np.p < 1 || +np.p > 65535) return formError(b, '端口要是 1-65535 的数字', 'op')
+      if (!np.u) return formError(b, '请填写 UUID / 认证密码', 'ou')
+      if (np.security === 'none' && (np.clientOptions?.singbox?.tls || np.clientOptions?.xray?.tlsSettings || ownECHState(np).value)) return formError(b, '当前草稿含有需要 TLS 的参数，请恢复 TLS，或先关闭 ECH / TLS 分片并清除相应专用参数。', 'osecurity')
       if (np.compatibilityMode === 'basic' && !b.__basicAcknowledged) {
         if (!await confirmBasicCompatibility(b, [np])) return { msg:'尚未确认基础兼容输出，当前草稿已保留。', field:'obasic' }
         b.__basicAcknowledged = true
@@ -5369,7 +5493,7 @@ function installOwnEditor() {
       if (!r.ok) {
         const fields = { name:'on',type:'ot',s:'os',p:'op',u:'ou',security:'osecurity',pk:'opk',sid:'osid',realityPQ:'orealitypq',flow:'oflow',cipher:'ocipher',alpn:'oalpn',fp:'ofp',headers:'oheaders',plugin:'oplugin',pluginOpts:'oplugin',obfs:'oobfs',opwd:'oopwd',ports:'oports',encryption:'oencryption',net:'onet',path:'opath',hopInterval:'ohop',upMbps:'oup',downMbps:'odown',idleCheck:'oidlecheck',idleTimeout:'oidletimeout',minIdle:'ominidle',password:'otuicpassword',congestionControl:'otuiccongestion',udpRelayMode:'otuicrelay',heartbeatInterval:'otuicheartbeat',zeroRtt:'otuicrtt',disableSni:'otuicsni',importExtras:'oimportextras',clientOptions:'oclientoptions',compatibilityMode:'obasic',verifyName:'overifyname',certSha256:'ocertsha256' }
         b.querySelector('#ownadvanced').open = true
-        return { msg: r.msg || '保存失败', field: fields[r.field] || 'on' }
+        return formError(b, r.msg || '保存失败', fields[r.field] || 'on')
       }
       OWN = null
       return null
@@ -6875,6 +6999,43 @@ input.bad:focus,textarea.bad:focus{border-color:var(--warn);box-shadow:0 0 0 3.5
 .own-check input:checked + .own-check-box::after{opacity:1}
 .own-check input:focus-visible + .own-check-box{outline:2px solid var(--acc);outline-offset:3px}
 .own-check input:disabled ~ span{opacity:.5;cursor:not-allowed}
+.own-editor .own-basic{display:flex;flex-direction:column;gap:14px}
+.own-editor .own-basic > :is(.fg,.own-fields),.own-editor .own-core-options > div > .fg{margin:0}
+.own-editor .own-protocol-hint{margin-top:-8px;font-size:13px;line-height:1.6}
+.own-editor .lb{font-size:13px;line-height:1.6}
+.own-required{color:var(--warn);margin-left:3px}
+.own-editor .own-section{border-top:1px solid var(--bd2);padding-top:16px}
+.own-editor .own-section h4{font-size:13px;font-weight:600;color:var(--tx2);margin:0 0 13px}
+.own-editor .own-section > .hint{margin-bottom:12px}
+.own-editor .own-advanced{border:1px solid var(--bd);border-radius:11px;background:var(--bg);overflow:clip}
+.own-editor .own-advanced > summary{display:flex;align-items:center;gap:10px;padding:14px;cursor:pointer;list-style:none;font-size:13px;font-weight:600;color:var(--tx2)}
+.own-editor .own-advanced > summary::-webkit-details-marker{display:none}
+.own-editor .own-advanced > summary::after{content:'⌄';margin-left:auto;color:var(--tx3);transition:transform .18s var(--e)}
+.own-editor .own-advanced[open] > summary::after{transform:rotate(180deg)}
+.own-editor .own-advanced-summary{font-size:12px;font-weight:400;color:var(--tx3);overflow-wrap:anywhere;min-width:0}
+.own-editor .own-advanced-body{display:flex;flex-direction:column;gap:16px;padding:0 14px 14px}
+.own-editor .own-advanced-body > :is(.fg,.own-section){margin:0}
+.own-editor .own-advanced-body > .hint{font-size:12.5px;line-height:1.7}
+.own-editor .own-advanced-body > .own-section:first-of-type{border-top:0;padding-top:0}
+.own-editor .own-import{font-size:13px;color:var(--tx2);border-top:1px solid var(--bd2);padding-top:14px}
+.own-editor .own-import > summary,.own-editor .own-cert > summary{cursor:pointer;line-height:1.7}
+.own-editor .own-import > .fg,.own-editor .own-cert > .fg{margin-top:12px}
+.own-editor .own-import .row{align-items:flex-start;gap:8px}
+.own-editor .own-import .row input{min-width:0;flex:1}
+.own-editor .own-import .row button{flex-shrink:0}
+.own-editor .own-cert{margin-top:14px;color:var(--tx2);font-size:13px}
+.own-editor .own-switch{min-height:46px;gap:14px;font-size:13px;margin-bottom:12px}
+.own-editor .own-switch-copy{order:1;flex:1;display:flex;flex-direction:column;gap:2px;min-width:0}
+.own-editor .own-switch-copy small{font-size:12px;line-height:1.65;font-weight:400;color:var(--tx3)}
+.own-editor .own-switch input{right:0;width:36px;height:22px}
+.own-editor .own-switch .own-check-box{order:2;flex:0 0 36px;width:36px;height:22px;padding:2px;justify-content:flex-start;border-radius:20px;background:var(--bd);border:1px solid var(--bd)}
+.own-editor .own-switch .own-check-box::after{width:16px;height:16px;border:0;border-radius:50%;background:var(--card);transform:none;opacity:1;transition:transform .16s var(--e),background .16s var(--e)}
+.own-editor .own-switch input:checked + .own-check-box{background:var(--acc);border-color:var(--acc)}
+.own-editor .own-switch input:checked + .own-check-box::after{transform:translateX(12px);background:var(--onAcc)}
+.own-editor .ft button:active{transform:translateY(1px)}
+@media (prefers-reduced-motion:no-preference){.own-editor .own-advanced[open] .own-advanced-body{animation:bdIn .16s var(--e)}}
+@media (max-width:480px){.own-editor .own-fields.own-address{grid-template-columns:minmax(0,1fr) 94px;gap:10px}.own-editor .own-core-options{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.own-editor .ft{padding-left:16px;padding-right:16px;gap:6px}.md.own-editor .ft .left{flex-basis:auto;margin:0 auto 0 0;gap:2px}.md.own-editor .ft button{flex:0 0 auto;padding-left:10px;padding-right:10px}.own-editor .own-advanced-summary{font-size:12px}}
+@media (max-width:600px){.bd:has(> .own-editor){width:100vw;height:100dvh;right:auto;bottom:auto}.md.own-editor{max-height:92dvh}}
 @media (max-width:480px){.own-fields,.own-fields.own-address{grid-template-columns:minmax(0,1fr);gap:14px}}
 @media (max-width:480px){.own-header-row{grid-template-columns:minmax(0,1fr) 32px;gap:8px}.own-header-name{grid-column:1}.own-header-value{grid-column:1;grid-row:2}.own-header-remove{grid-column:2;grid-row:1}}
 .fsep{border:0;border-top:1px solid var(--bd2);margin:4px 0 18px}
@@ -9058,7 +9219,7 @@ ${"const parseOwnJSON = (() => {\n" + [
   'return parseOwnJSON'
 ].join(';\n') + '\n})();'}
 ${"(" + installOwnJSONUI.toString() + ")();"}
-${[ownHeaderRows, collectOwnHeaders, ownECHState, applyOwnECH, ownWarningGroups].map(fn => fn.toString()).join(';\n')}
+${[ownHeaderRows, collectOwnHeaders, ownECHState, applyOwnECH, ownTLSFragmentState, applyOwnTLSFragments, ownWarningGroups].map(fn => fn.toString()).join(';\n')}
 ${"(" + installOwnListSorting.toString() + ")();"}
 ${"(" + installOwnEditor.toString().replace(/\n  /g, '\n') + ")();"}
 ${"(" + installLocalFetchClient.toString() + ")();"}
